@@ -1,0 +1,86 @@
+name: Transcribe Audio
+
+on:
+  push:
+    paths:
+      - '**.m4a'
+      - '**.mp3'
+      - '**.wav'
+      - '**.mp4'
+      - '**.webm'
+      - '**.ogg'
+      - '.github/workflows/transcribe-audio.yml'
+  workflow_dispatch:
+    inputs:
+      filename:
+        description: 'Audio filename in repo root (optional, transcribes all if empty)'
+        required: false
+        type: string
+
+jobs:
+  transcribe:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install ffmpeg and Whisper
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install openai-whisper
+
+      - name: Transcribe audio files
+        run: |
+          mkdir -p transcripts
+
+          shopt -s nullglob
+          files=(*.m4a *.mp3 *.wav *.mp4 *.webm *.ogg)
+
+          if [ -n "${{ inputs.filename }}" ]; then
+            files=("${{ inputs.filename }}")
+          fi
+
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No audio files found."
+            exit 0
+          fi
+
+          for file in "${files[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "Skipping missing file: $file"
+              continue
+            fi
+
+            base="${file%.*}"
+            out="transcripts/${base}.txt"
+
+            if [ -f "$out" ] && [ "$out" -nt "$file" ]; then
+              echo "Transcript already up to date: $out"
+              continue
+            fi
+
+            echo "Transcribing: $file"
+            whisper "$file" --model base --language en --output_dir transcripts --output_format txt
+            mv "transcripts/${base}.txt" "$out" 2>/dev/null || true
+          done
+
+      - name: Commit transcripts
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -z "$(git status --porcelain transcripts/)" ]; then
+            echo "No new transcripts to commit."
+            exit 0
+          fi
+
+          git add transcripts/
+          git commit -m "Add transcript(s) from audio recording"
+          git push
